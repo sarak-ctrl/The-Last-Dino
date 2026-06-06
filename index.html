@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>The Last Dino</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      gap: 28px;
+      font-family: 'Courier New', monospace;
+    }
+    #game-frame {
+      border: 4px solid #000;
+      display: inline-flex;
+      flex-direction: column;
+      box-shadow: 7px 7px 0 #444;
+    }
+    canvas {
+      display: block;
+    }
+    #hint {
+      color: #333;
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      letter-spacing: 2px;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-frame">
+  <canvas id="gameCanvas" width="800" height="300"></canvas>
+</div>
+<div id="hint">SPACE / TAP = JUMP &nbsp;&nbsp; ↓ = DUCK</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx    = canvas.getContext('2d');
+const W = 800, H = 300;
+const BLACK = '#000', WHITE = '#fff';
+const GROUND_Y = 246;
+
+let gameStarted = false, gameOver = false;
+let score = 0, hiScore = 0, speed = 5.5, frames = 0;
+let spawnTimer = 0, spawnInterval = 90;
+let birdTimer = 0, birdInterval = 300;
+let obstacles = [], birds = [];
+
+function drawGrid(g, ox, oy, sz, color) {
+  ctx.fillStyle = color || BLACK;
+  for (let r = 0; r < g.length; r++)
+    for (let c = 0; c < g[r].length; c++)
+      if (g[r][c]) ctx.fillRect(ox + c * sz, oy + r * sz, sz, sz);
+}
+
+const stars = Array.from({ length: 55 }, () => ({
+  x: Math.random() * W,
+  y: 12 + Math.random() * 185,
+  s: Math.random() < 0.3 ? 2 : 1,
+}));
+function drawStars() {
+  ctx.fillStyle = BLACK;
+  stars.forEach(s => {
+    s.x -= speed * 0.12;
+    if (s.x < 0) s.x = W + Math.random() * 60;
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+  });
+}
+
+const CLOUD_G = [
+  [0,0,0,1,1,0,0,0,0,0,0,0],
+  [0,0,1,1,1,1,0,0,0,0,0,0],
+  [0,1,1,1,1,1,1,0,1,1,0,0],
+  [1,1,1,1,1,1,1,1,1,1,1,0],
+  [1,1,1,1,1,1,1,1,1,1,1,1],
+  [0,1,1,1,1,1,1,1,1,1,1,0],
+];
+const CLOUD_SZ = 4;
+const CLOUD_W  = CLOUD_G[0].length * CLOUD_SZ;
+const clouds = Array.from({ length: 5 }, (_, i) => ({
+  x: 50 + i * 175,
+  y: 22 + Math.random() * 72,
+}));
+function drawClouds() {
+  clouds.forEach(c => {
+    c.x -= speed * 0.22;
+    if (c.x + CLOUD_W < 0) { c.x = W + Math.random() * 200; c.y = 22 + Math.random() * 72; }
+    drawGrid(CLOUD_G, c.x, c.y, CLOUD_SZ);
+  });
+}
+
+const gDots = Array.from({ length: 45 }, () => ({
+  x: Math.random() * W,
+  y: GROUND_Y + 4 + Math.random() * 10,
+  w: Math.random() * 10 + 2,
+}));
+function drawGround() {
+  ctx.fillStyle = BLACK;
+  ctx.fillRect(0, GROUND_Y, W, 3);
+  gDots.forEach(d => {
+    d.x -= speed * 0.55;
+    if (d.x + d.w < 0) { d.x = W + Math.random() * 50; d.w = Math.random() * 10 + 2; }
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    ctx.fillRect(d.x, d.y, d.w, 2);
+  });
+}
+
+const SZ = 4;
+
+const DBODY = [
+  [0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,0,0,0,0],
+  [0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0],
+  [0,0,0,0,0,0,0,0,1,1,0,1,1,1,1,1,1,0,0,0],
+  [0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0],
+  [0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,0,0,0,0,0],
+  [0,0,0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0,0,0],
+  [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],
+  [0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0],
+  [0,0,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0,0,0],
+  [0,0,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0],
+];
+
+const DLEG_A = [
+  [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0],
+];
+
+const DLEG_B = [
+  [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0,0,0,0],
+];
+
+const DLEG_J = [
+  [0,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0],
+];
+
+const DDUCK_BODY = [
+  [0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,0,0,0],
+  [0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0],
+  [0,0,0,0,0,0,0,0,0,1,1,0,1,1,1,1,1,1,0,0],
+  [0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0],
+  [0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0],
+  [0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0],
+  [0,0,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0],
+];
+
+const DDLEG_A = [
+  [0,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0],
+];
+
+const DDLEG_B = [
+  [0,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0],
+  [0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0],
+];
+
+const DINO_H  = (DBODY.length + DLEG_A.length) * SZ;
+const DDUCK_H = (DDUCK_BODY.length + DDLEG_A.length) * SZ;
+const FLOOR_RUN = GROUND_Y - DINO_H;
+const FLOOR_DK  = GROUND_Y - DDUCK_H;
+
+function drawDino(x, y, frame, onGround, ducking) {
+  if (ducking) {
+    drawGrid(DDUCK_BODY, x, y, SZ);
+    drawGrid(frame === 0 ? DDLEG_A : DDLEG_B, x, y + DDUCK_BODY.length * SZ, SZ);
+    return;
+  }
+  drawGrid(DBODY, x, y, SZ);
+  const leg = onGround ? (frame === 0 ? DLEG_A : DLEG_B) : DLEG_J;
+  drawGrid(leg, x, y + DBODY.length * SZ, SZ);
+}
+
+const CACTUS_G = [
+  [
+    [0,1,1,0],[0,1,1,0],[1,1,1,1],[1,1,1,1],
+    [0,1,1,0],[0,1,1,0],[0,1,1,0],[0,1,1,0],[0,1,1,0],[0,1,1,0],
+  ],
+  [
+    [0,0,1,1,0,0],[0,0,1,1,0,0],[1,0,1,1,0,0],[1,1,1,1,0,0],
+    [0,1,1,1,1,0],[0,0,1,1,1,1],[0,0,1,1,0,0],[0,0,1,1,0,0],[0,0,1,1,0,0],[0,0,1,1,0,0],
+  ],
+  [
+    [0,1,0,0,0,1,0],[0,1,0,0,0,1,0],[1,1,1,0,1,1,1],[0,1,1,1,1,1,0],
+    [0,0,1,1,1,0,0],[0,0,1,1,1,0,0],[0,0,1,1,1,0,0],[0,0,1,1,1,0,0],[0,0,1,1,1,0,0],[0,0,1,1,1,0,0],
+  ],
+];
+const CSZ = 6;
+function cactW(t) { return CACTUS_G[t][0].length * CSZ; }
+function cactH(t) { return CACTUS_G[t].length * CSZ; }
+function drawCactus(x, y, t) { drawGrid(CACTUS_G[t], x, y, CSZ); }
+
+const BIRD_G = [
+  [
+    [0,1,0,0,0,0,0,1,0],[0,1,1,0,0,0,1,1,0],
+    [1,1,1,1,1,1,1,1,1],[0,0,1,1,1,1,1,0,0],
+  ],
+  [
+    [0,0,1,1,1,1,1,0,0],[1,1,1,1,1,1,1,1,1],
+    [0,1,1,0,0,0,1,1,0],[0,1,0,0,0,0,0,1,0],
+  ],
+];
+const BSZ = 5;
+const BIRD_W = BIRD_G[0][0].length * BSZ;
+const BIRD_H = BIRD_G[0].length * BSZ;
+function drawBird(x, y, f) { drawGrid(BIRD_G[f], x, y, BSZ); }
+
+function drawScore() {
+  ctx.fillStyle = BLACK;
+  ctx.font = 'bold 18px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    `HI ${String(hiScore).padStart(5,'0')}  ${String(Math.floor(score)).padStart(5,'0')}`,
+    W - 12, 28
+  );
+  ctx.textAlign = 'left';
+}
+
+const dino = {
+  x: 60, y: FLOOR_RUN,
+  vy: 0, gravity: 0.76, jumpForce: -15,
+  onGround: true, frame: 0, ft: 0, ducking: false,
+  getRect() {
+    if (this.ducking) return { x: this.x+8, y: this.y+4, w: 68, h: DDUCK_H-8 };
+    return { x: this.x+8, y: this.y+4, w: 48, h: DINO_H-8 };
+  },
+  jump() {
+    if (this.onGround && !this.ducking) { this.vy = this.jumpForce; this.onGround = false; }
+  },
+  duck(on) {
+    this.ducking = on;
+    if (!on && this.onGround) this.y = FLOOR_RUN;
+  },
+  update() {
+    if (!this.ducking || !this.onGround) { this.vy += this.gravity; this.y += this.vy; }
+    const fl = this.ducking ? FLOOR_DK : FLOOR_RUN;
+    if (this.y >= fl) { this.y = fl; this.vy = 0; this.onGround = true; }
+    if (++this.ft > 7) { this.frame ^= 1; this.ft = 0; }
+  },
+  draw() { drawDino(this.x, this.y, this.frame, this.onGround, this.ducking); }
+};
+
+function spawnCactus() {
+  const t = Math.floor(Math.random() * 3);
+  obstacles.push({ x: W+20, y: GROUND_Y-cactH(t), w: cactW(t), h: cactH(t), type: t });
+}
+function spawnBird() {
+  const levels = [FLOOR_RUN-70, FLOOR_RUN-28, FLOOR_RUN+10];
+  birds.push({ x: W+30, y: levels[Math.floor(Math.random()*3)], frame: 0, ft: 0 });
+}
+
+function hits(a, b) {
+  const p = 5;
+  return a.x+p < b.x+b.w-p && a.x+a.w-p > b.x+p &&
+         a.y+p < b.y+b.h-p && a.y+a.h-p > b.y+p;
+}
+
+function loop() {
+  ctx.fillStyle = WHITE;
+  ctx.fillRect(0, 0, W, H);
+  drawStars();
+  drawClouds();
+  drawGround();
+
+  if (!gameStarted) {
+    dino.draw();
+    drawScore();
+    ctx.fillStyle = BLACK;
+    ctx.font = 'bold 20px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('PRESS SPACE TO START', W/2, 108);
+    ctx.fillStyle = '#555';
+    ctx.font = '13px monospace';
+    ctx.fillText('SPACE / TAP = jump  ·  ↓ = duck', W/2, 136);
+    ctx.textAlign = 'left';
+    requestAnimationFrame(loop);
+    return;
+  }
+
+  if (!gameOver) {
+    frames++;
+    score += 0.1 * (speed / 5.5);
+    if (frames % 500 === 0) speed = Math.min(speed + 0.4, 15);
+
+    if (++spawnTimer >= spawnInterval) {
+      spawnCactus(); spawnTimer = 0;
+      spawnInterval = Math.max(45, spawnInterval - 1);
+    }
+    if (++birdTimer >= birdInterval) {
+      spawnBird(); birdTimer = 0;
+      birdInterval = Math.floor(Math.random() * 200) + 280;
+    }
+
+    dino.update();
+
+    obstacles = obstacles.filter(o => o.x + o.w > 0);
+    for (const o of obstacles) {
+      o.x -= speed;
+      drawCactus(o.x, o.y, o.type);
+      if (hits(dino.getRect(), o)) {
+        gameOver = true;
+        if (Math.floor(score) > hiScore) hiScore = Math.floor(score);
+      }
+    }
+
+    birds = birds.filter(b => b.x + BIRD_W > 0);
+    for (const b of birds) {
+      b.x -= speed + 1.5;
+      if (++b.ft > 12) { b.frame ^= 1; b.ft = 0; }
+      drawBird(b.x, b.y, b.frame);
+      const br = { x: b.x+5, y: b.y+4, w: BIRD_W-10, h: BIRD_H-8 };
+      if (hits(dino.getRect(), br)) {
+        gameOver = true;
+        if (Math.floor(score) > hiScore) hiScore = Math.floor(score);
+      }
+    }
+
+  } else {
+    for (const o of obstacles) drawCactus(o.x, o.y, o.type);
+    for (const b of birds) drawBird(b.x, b.y, b.frame);
+
+    ctx.fillStyle = BLACK;
+    ctx.font = 'bold 22px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('G A M E  O V E R', W/2, 108);
+    ctx.fillStyle = '#444';
+    ctx.font = '14px monospace';
+    ctx.fillText('PRESS SPACE TO RESTART', W/2, 138);
+    ctx.textAlign = 'left';
+  }
+
+  dino.draw();
+  drawScore();
+  requestAnimationFrame(loop);
+}
+
+function handleInput() {
+  if (!gameStarted) { gameStarted = true; return; }
+  if (gameOver) {
+    gameOver = false; score = 0; speed = 5.5; frames = 0;
+    spawnTimer = 0; spawnInterval = 90;
+    birdTimer = 0; birdInterval = 300;
+    obstacles = []; birds = [];
+    dino.y = FLOOR_RUN; dino.vy = 0; dino.onGround = true; dino.ducking = false;
+    return;
+  }
+  dino.jump();
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space')     { e.preventDefault(); handleInput(); }
+  if (e.code === 'ArrowDown') { e.preventDefault(); dino.duck(true); }
+});
+document.addEventListener('keyup', e => {
+  if (e.code === 'ArrowDown') dino.duck(false);
+});
+canvas.addEventListener('click', handleInput);
+canvas.addEventListener('touchstart', e => { e.preventDefault(); handleInput(); }, { passive: false });
+
+loop();
+</script>
+</body>
+</html>
